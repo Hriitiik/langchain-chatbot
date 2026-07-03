@@ -9,79 +9,57 @@ import os
 from dotenv import load_dotenv
 
 load_dotenv()
-
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
-#load resume
-loader = PyPDFLoader('MyResume.pdf')
-docs = loader.load()
+st.set_page_config(page_title="Career Assistant Chatbot", page_icon="🤖", layout="centered")
 
-#split into chunks
-splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
-chunks = splitter.split_documents(docs)
-
-#embed and store
-embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-vectorstore = FAISS.from_documents(chunks, embeddings)
-
-#setup chat model
-llm = ChatGroq(
-    groq_api_key=GROQ_API_KEY,
-    model_name="llama-3.1-8b-instant"
-)
-qa_chain = ConversationalRetrievalChain.from_llm(
-    llm=llm,
-    retriever=vectorstore.as_retriever(),
-    return_source_documents=True
-)
-
-#ui streamlit
 st.markdown("""
     <style>
-        body {
-            background: linear-gradient(135deg, #1f1c2c, #928DAB);
-            font-family: 'Segoe UI', sans-serif;
-        }
         .title {
             font-size: 36px !important;
             font-weight: bold;
             color: white;
             text-align: center;
-            margin-bottom: 20px;
+            margin-bottom: 10px;
         }
         .subtitle {
             font-size: 18px !important;
             color: #f1f1f1;
             text-align: center;
-            margin-bottom: 40px;
-        }
-        .chat-bubble-user {
-            background-color: #0078FF;
-            color: white;
-            padding: 10px 15px;
-            border-radius: 15px;
-            margin: 5px 0;
-            max-width: 70%;
-            margin-left: auto;
-        }
-        .chat-bubble-bot {
-            background-color: #f1f1f1;
-            color: black;
-            padding: 10px 15px;
-            border-radius: 15px;
-            margin: 5px 0;
-            max-width: 70%;
-            margin-right: auto;
+            margin-bottom: 30px;
         }
         .source {
             font-size: 12px;
-            color: #ccc;
+            color: #999;
+            margin-top: -8px;
         }
     </style>
 """, unsafe_allow_html=True)
 
-# Sidebar
-st.sidebar.image("https://avatars.githubusercontent.com/u/9919?s=200&v=4", width=100)  # replace with your photo if you like
+@st.cache_resource(show_spinner="Loading resume and building knowledge base...")
+def load_chain():
+    loader = PyPDFLoader('Hritik_Shelar_Resume.pdf')
+    docs = loader.load()
+
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    chunks = splitter.split_documents(docs)
+
+    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    vectorstore = FAISS.from_documents(chunks, embeddings)
+
+    llm = ChatGroq(
+        groq_api_key=GROQ_API_KEY,
+        model_name="llama-3.1-8b-instant"
+    )
+
+    return ConversationalRetrievalChain.from_llm(
+        llm=llm,
+        retriever=vectorstore.as_retriever(),
+        return_source_documents=True
+    )
+
+qa_chain = load_chain()
+st.sidebar.image("https://avatars.githubusercontent.com/u/9919?s=200&v=4", width=100)
 st.sidebar.title("💼 About Hritik")
 st.sidebar.markdown("""
 **📍 Location:** Stuttgart, Germany  
@@ -89,24 +67,47 @@ st.sidebar.markdown("""
 **🌐 GitHub:** [github.com/Hriitiik](https://github.com/Hriitiik)  
 """)
 
+if st.sidebar.button("🗑️ Clear chat"):
+    st.session_state.messages = []
+    st.session_state.chat_history = []
+    st.rerun()
+
 st.markdown("<div class='title'>🤖 Career Assistant Chatbot</div>", unsafe_allow_html=True)
 st.markdown("<div class='subtitle'>Ask me anything about Hritik's experience, skills, and projects!</div>", unsafe_allow_html=True)
 
-# Chat memory
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
 
-query = st.text_input("💬 Ask a question:")
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+        if msg.get("sources"):
+            for src in msg["sources"]:
+                st.markdown(f"<div class='source'>📄 Source: {src}</div>", unsafe_allow_html=True)
+
+query = st.chat_input("💬 Ask a question about Hritik...")
+
 if query:
-    result = qa_chain({"question": query, "chat_history": st.session_state.chat_history})
+    with st.chat_message("user"):
+        st.markdown(query)
+    st.session_state.messages.append({"role": "user", "content": query})
 
-    # Show chat
-    st.markdown(f"<div class='chat-bubble-user'>{query}</div>", unsafe_allow_html=True)
-    st.markdown(f"<div class='chat-bubble-bot'>{result['answer']}</div>", unsafe_allow_html=True)
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            result = qa_chain.invoke({
+                "question": query,
+                "chat_history": st.session_state.chat_history
+            })
+            answer = result["answer"]
+            sources = [
+                doc.metadata.get("source", "Resume")
+                for doc in result.get("source_documents", [])
+            ]
+            st.markdown(answer)
+            for src in sources:
+                st.markdown(f"<div class='source'>📄 Source: {src}</div>", unsafe_allow_html=True)
 
-    # Show sources
-    for doc in result.get("source_documents", []):
-        st.markdown(f"<div class='source'>📄 Source: {doc.metadata.get('source', 'Resume')}</div>", unsafe_allow_html=True)
-
-    # Save to history
-    st.session_state.chat_history.append((query, result["answer"]))
+    st.session_state.messages.append({"role": "assistant", "content": answer, "sources": sources})
+    st.session_state.chat_history.append((query, answer))
